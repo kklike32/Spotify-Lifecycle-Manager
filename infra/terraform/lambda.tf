@@ -167,8 +167,8 @@ resource "aws_lambda_function" "aggregate" {
   role          = aws_iam_role.lambda_execution.arn
   handler       = "spotify_lifecycle.lambda_handler.aggregate_handler"
   runtime       = var.lambda_runtime
-  timeout       = 180 # 3 minutes (down from 300s)
-  memory_size   = 256 # 256 MB (down from 512MB)
+  timeout       = 180                         # 3 minutes (down from 300s)
+  memory_size   = var.aggregate_lambda_memory # holds the whole play history in memory
 
   filename         = local.lambda_package_path
   source_code_hash = filebase64sha256(local.lambda_package_path)

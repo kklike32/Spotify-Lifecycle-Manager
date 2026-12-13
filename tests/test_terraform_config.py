@@ -52,4 +52,30 @@ def test_listening_history_is_never_expired():
     lifecycle = s3.split('"aws_s3_bucket_lifecycle_configuration" "raw_events"')[1]
     lifecycle = lifecycle.split("\nresource ")[0]
 
-    assert not re.search(r"\bexpiration\s*\{", lifecycle)
+    assert not re.search(r"(?<![_\w])expiration\s*\{", lifecycle)
+    assert "expired_object_delete_marker" not in lifecycle
+
+
+def test_raw_bucket_versioning_keeps_old_history_versions():
+    """history/ files are rewritten in place; versioning is the undo for a bad write."""
+    s3 = Path("infra/terraform/s3.tf").read_text()
+    versioning = s3.split('"aws_s3_bucket_versioning" "raw_events"')[1].split("\nresource ")[0]
+    lifecycle = s3.split('"aws_s3_bucket_lifecycle_configuration" "raw_events"')[1]
+    lifecycle = lifecycle.split("\nresource ")[0]
+
+    assert re.search(r'status\s*=\s*"Enabled"', versioning)
+    assert re.search(r"noncurrent_version_expiration\s*\{\s*noncurrent_days\s*=\s*90", lifecycle)
+    transition_rule = lifecycle.split('"transition-old-events"')[1].split("rule {")[0]
+    assert re.search(r'prefix\s*=\s*"dt="', transition_rule)
+
+
+def test_aggregate_memory_has_room_for_the_play_history():
+    """At 256 MB the aggregate used 255 MB on the first run with the full history."""
+    lambda_tf = Path("infra/terraform/lambda.tf").read_text()
+    variables = Path("infra/terraform/variables.tf").read_text()
+    aggregate = lambda_tf.split('resource "aws_lambda_function" "aggregate"')[1].split(
+        "\nresource "
+    )[0]
+    assert re.search(r"memory_size\s*=\s*var\.aggregate_lambda_memory", aggregate)
+    default = variables.split('variable "aggregate_lambda_memory"')[1].split("}")[0]
+    assert int(re.search(r"default\s*=\s*(\d+)", default).group(1)) >= 512

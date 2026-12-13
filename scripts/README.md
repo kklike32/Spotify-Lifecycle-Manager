@@ -31,6 +31,8 @@ Run these deliberately, with an admin profile.
 | --- | --- | --- |
 | `backfill_missing_summaries.py` | Rebuilds daily summaries from raw events | Start with `--dry-run`; `--force` overwrites existing ones |
 | `recover_daily_summaries.py` | Rewrites daily summaries from the hot store | No dry run. The hot store keeps 7 days, so the oldest day may be partly expired and get a lower total |
+| `import_spotify_export.py` | Imports an Extended Streaming History export into the play history | Dry run by default; `--offline --raw-dir tmp/raw-events` needs no AWS. Read the printed year table and summary comparison, then rerun with `--bucket <raw bucket> --write`. Run Python on the export with `-I` |
+| `preload_metadata.py` | Caches metadata for every track in your history, 50 per Spotify request | Dry run by default; `--write` calls Spotify. Resumable; stops on a Spotify quota error |
 | `clean_corrupted_cache.sh` | Deletes track cache entries with no artist names | Deletes without asking |
 | `deploy.sh [all\|lambda\|terraform\|dashboard]` | Builds and deploys | Applies Terraform without asking |
 

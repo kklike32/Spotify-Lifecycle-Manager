@@ -21,6 +21,7 @@ flowchart LR
   Cold --> Backfill[Backfill Lambda]
   Backfill --> Cold
   Cold --> Aggregate[Aggregate Lambda]
+  Aggregate <--> History[S3 play history]
   Meta --> Aggregate
   Aggregate --> Dash[S3 dashboard_data.json]
   Dash --> CDN[CloudFront] --> Browser[Dashboard]
@@ -31,7 +32,7 @@ flowchart LR
 | ingest | hourly | Reads recent plays using a cursor |
 | enrich | hourly, at :05 | Caches track and artist metadata |
 | backfill | daily, 01:50 | Rebuilds missing daily summaries |
-| aggregate | daily, 08:01 | Writes `dashboard_data.json` |
+| aggregate | daily, 08:01 | Merges new plays into the play history, then writes `dashboard_data.json` |
 | playlist | Monday 08:00, **disabled by default** | Builds a weekly playlist |
 
 Built with Python, Spotipy, AWS (Lambda, EventBridge, DynamoDB, S3, CloudFront, CloudWatch),
@@ -113,12 +114,34 @@ make check       # format, lint and test
 To preview the dashboard locally, see [`dashboard/site/README.md`](dashboard/site/README.md).
 Operational scripts are described in [`scripts/README.md`](scripts/README.md).
 
+## Play history
+
+Spotify's API returns only your last 50 plays and leaves out most skipped plays, so the pipeline
+alone cannot hold a lifetime of listening. The play history fills that in from your
+[Extended Streaming History](https://www.spotify.com/account/privacy/) export.
+
+- **Layout:** one gzip JSON Lines file per Pacific calendar year in the raw bucket,
+  `history/plays/year=YYYY/plays.jsonl.gz`, plus `history/state.json`. Each row is one play,
+  marked `src: export` or `src: pipeline`; export rows the pipeline also saw carry its
+  `pipeline_id`. Imports are archived under `imports/<export_id>/`.
+- **Counting:** a play counts when it lasted 30 seconds or more (pipeline plays have no duration
+  and always count), unless it is a double entry of another play. Plays from private sessions
+  count. Days are Pacific days.
+- **Daily merge:** the aggregate adds raw events written since the last run, checks that no play
+  was lost, and rewrites only the years that changed. Before the first import it reads the daily
+  summaries instead.
+- **Import:** `scripts/import_spotify_export.py` (dry run by default), then
+  `scripts/preload_metadata.py`. See [scripts/README.md](scripts/README.md).
+
 ## Data and privacy
 
-- **Stored:** play history, track and artist metadata, and derived aggregates.
+- **Stored:** play history, track and artist metadata, and derived aggregates. From an export,
+  only the track, timestamps, duration, and skip, shuffle, offline and start/end reasons are
+  kept. IP address, platform, country, user agent and the private-session flag are dropped.
 - **Not stored:** audio, passwords, or Spotify credentials in code.
 - **Secrets:** Lambdas read Spotify credentials from SSM Parameter Store.
-- **Retention:** listening history in S3 is kept forever. The DynamoDB hot store holds only the
+- **Retention:** listening history in S3 is kept forever. The raw bucket is versioned, so an
+  overwritten history file can be restored for 90 days. The DynamoDB hot store holds only the
   last 7 days.
 - **Public:** the dashboard and its data file are readable by anyone with the URL.
 

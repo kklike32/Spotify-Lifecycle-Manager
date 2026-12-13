@@ -23,8 +23,9 @@ See: copilot/docs/architecture/ENRICHMENT.md for complete specifications.
 """
 
 import logging
+import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from spotify_lifecycle.models import ArtistMetadata, TrackMetadata
 from spotify_lifecycle.spotify.client import SpotifyClient
@@ -56,8 +57,11 @@ def _fetch_track_metadata_from_api(track_id: str, spotify_client: SpotifyClient)
     """Fetch track metadata from Spotify API and normalize to TrackMetadata."""
     # Extract track ID from URI (spotify:track:abc123 -> abc123)
     track_id_only = track_id.split(":")[-1] if ":" in track_id else track_id
-    raw_track = spotify_client.get_track(track_id_only)
+    return track_metadata_from_raw(track_id, spotify_client.get_track(track_id_only))
 
+
+def track_metadata_from_raw(track_id: str, raw_track: dict) -> TrackMetadata:
+    """Normalize a Spotify track object into TrackMetadata (cached under `track_id`)."""
     artist_ids = [f"spotify:artist:{a['id']}" for a in raw_track["artists"]]
     artist_names = [a["name"] for a in raw_track["artists"]]
 
@@ -715,3 +719,122 @@ def run_enrichment(
     )
 
     return summary
+
+
+# =============================================================================
+# Batch enrichment (Get Several Tracks / Artists)
+# =============================================================================
+
+SPOTIFY_BATCH_SIZE = 50
+
+
+class SpotifyQuotaExceededError(RuntimeError):
+    """Spotify returned 429 with reason QUOTA_EXCEEDED: stop calling, do not retry."""
+
+
+def is_quota_exceeded(error: Exception) -> bool:
+    status = getattr(error, "http_status", None)
+    text = f"{getattr(error, 'reason', '')} {getattr(error, 'msg', '')} {error}"
+    return status == 429 and "QUOTA_EXCEEDED" in text
+
+
+def artist_metadata_from_raw(artist_id: str, raw_artist: dict) -> ArtistMetadata:
+    """Normalize a Spotify artist object. Personal-tier responses omit genres and popularity."""
+    return ArtistMetadata(
+        artist_id=artist_id,
+        name=raw_artist["name"],
+        genres=raw_artist.get("genres") or [],
+        popularity=raw_artist.get("popularity") or 0,
+        followers=(raw_artist.get("followers") or {}).get("total") or 0,
+        uri=artist_id,
+        images=raw_artist.get("images") or [],
+    )
+
+
+def fetch_in_batches(
+    uris: list[str],
+    fetch: Callable[[list[str]], list[Optional[dict]]],
+    parse: Callable[[str, dict], Any],
+    deadline: Optional[float] = None,
+    pause_seconds: float = 0.0,
+) -> tuple[dict[str, Any], list[str], Optional[str]]:
+    """Fetch metadata for URIs in batches of 50.
+
+    Args:
+        uris: `spotify:track:` or `spotify:artist:` URIs.
+        fetch: SpotifyClient.get_tracks or get_artists (takes bare IDs).
+        parse: builds a model from (uri, raw object).
+        deadline: `time.monotonic()` value after which no new request starts.
+        pause_seconds: wait between requests, to avoid bursts.
+
+    Returns:
+        (models by URI, URIs Spotify could not return, reason it stopped early or None)
+    """
+    found: dict[str, Any] = {}
+    unavailable: list[str] = []
+    for start in range(0, len(uris), SPOTIFY_BATCH_SIZE):
+        if deadline is not None and time.monotonic() >= deadline:
+            return found, unavailable, "deadline"
+        chunk = uris[start : start + SPOTIFY_BATCH_SIZE]
+        try:
+            raw_items = fetch([uri.split(":")[-1] for uri in chunk])
+        except Exception as e:
+            if is_quota_exceeded(e):
+                return found, unavailable, "quota_exceeded"
+            raise
+        for uri, raw in zip(chunk, raw_items):
+            if not raw:
+                unavailable.append(uri)
+                continue
+            try:
+                found[uri] = parse(uri, raw)
+            except (KeyError, TypeError, ValueError) as e:
+                logger.warning(
+                    "unusable metadata from Spotify", extra={"uri": uri, "error": str(e)}
+                )
+                unavailable.append(uri)
+        if pause_seconds and start + SPOTIFY_BATCH_SIZE < len(uris):
+            time.sleep(pause_seconds)
+    return found, unavailable, None
+
+
+def enrich_tracks_batch(
+    track_ids: list[str],
+    spotify_client: SpotifyClient,
+    dynamo_client: DynamoDBClient,
+    tracks_table: str,
+    deadline: Optional[float] = None,
+) -> dict[str, dict]:
+    """Fetch and cache metadata for tracks missing from the cache. Returns cached dicts."""
+    models, unavailable, stopped = fetch_in_batches(
+        track_ids, spotify_client.get_tracks, track_metadata_from_raw, deadline
+    )
+    for model in models.values():
+        dynamo_client.write_track_metadata(tracks_table, model)  # cache-once
+    if unavailable or stopped:
+        logger.warning(
+            "track enrichment incomplete",
+            extra={"unavailable": len(unavailable), "stopped": stopped, "fetched": len(models)},
+        )
+    return {uri: model.model_dump(mode="json") for uri, model in models.items()}
+
+
+def enrich_artists_batch(
+    artist_ids: list[str],
+    spotify_client: SpotifyClient,
+    dynamo_client: DynamoDBClient,
+    artists_table: str,
+    deadline: Optional[float] = None,
+) -> dict[str, dict]:
+    """Fetch and cache artists missing from the cache. Never overwrites a cached artist."""
+    models, unavailable, stopped = fetch_in_batches(
+        artist_ids, spotify_client.get_artists, artist_metadata_from_raw, deadline
+    )
+    for model in models.values():
+        dynamo_client.write_artist_metadata(artists_table, model)  # cache-once keeps genres
+    if unavailable or stopped:
+        logger.warning(
+            "artist enrichment incomplete",
+            extra={"unavailable": len(unavailable), "stopped": stopped, "fetched": len(models)},
+        )
+    return {uri: model.model_dump(mode="json") for uri, model in models.items()}

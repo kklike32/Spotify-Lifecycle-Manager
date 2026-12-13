@@ -225,6 +225,34 @@ class DynamoDBClient:
         response = table.get_item(Key={"artist_id": artist_id})
         return response.get("Item")
 
+    def batch_get_items(
+        self, table_name: str, key_name: str, keys: list[str], max_attempts: int = 8
+    ) -> dict[str, dict]:
+        """Get many items by key with BatchGetItem (100 keys per call).
+
+        Unprocessed keys are retried with exponential backoff; if some remain after
+        `max_attempts`, a RuntimeError is raised rather than reporting them as missing.
+
+        Returns:
+            Mapping of key value to item, for the keys that exist.
+        """
+        unique = list(dict.fromkeys(k for k in keys if k))
+        found: dict[str, dict] = {}
+        for start in range(0, len(unique), 100):
+            request = {table_name: {"Keys": [{key_name: k} for k in unique[start : start + 100]]}}
+            attempt = 0
+            while request:
+                response = self.dynamodb.batch_get_item(RequestItems=request)
+                for item in response.get("Responses", {}).get(table_name, []):
+                    found[item[key_name]] = item
+                request = response.get("UnprocessedKeys") or {}
+                if request:
+                    attempt += 1
+                    if attempt >= max_attempts:
+                        raise RuntimeError(f"BatchGetItem left keys unprocessed in {table_name}")
+                    time.sleep(min(0.05 * 2**attempt, 2.0))
+        return found
+
     def query_plays_by_date_range(
         self, table_name: str, start_date: str, end_date: str
     ) -> list[dict]:
