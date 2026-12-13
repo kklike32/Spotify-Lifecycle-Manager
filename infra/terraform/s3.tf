@@ -23,7 +23,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "raw_events" {
   bucket = aws_s3_bucket.raw_events.id
 
   rule {
-    id     = "transition-and-expire"
+    id     = "transition-old-events" # no expiration: listening history is kept forever
     status = "Enabled"
 
     filter {}
@@ -36,10 +36,6 @@ resource "aws_s3_bucket_lifecycle_configuration" "raw_events" {
     transition {
       days          = 365
       storage_class = "GLACIER_IR"
-    }
-
-    expiration {
-      days = 730 # Delete after 2 years (hard cap on storage growth)
     }
   }
 

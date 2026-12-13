@@ -44,3 +44,12 @@ def test_budget_tag_filter_uses_user_prefix():
     budget = Path("infra/terraform/budget.tf").read_text()
 
     assert '"user:Project$SpotifyLifecycleManager"' in budget
+
+
+def test_listening_history_is_never_expired():
+    """The raw bucket holds the only long-term copy of the play history."""
+    s3 = Path("infra/terraform/s3.tf").read_text()
+    lifecycle = s3.split('"aws_s3_bucket_lifecycle_configuration" "raw_events"')[1]
+    lifecycle = lifecycle.split("\nresource ")[0]
+
+    assert not re.search(r"\bexpiration\s*\{", lifecycle)

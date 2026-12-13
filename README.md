@@ -118,8 +118,8 @@ Operational scripts are described in [`scripts/README.md`](scripts/README.md).
 - **Stored:** play history, track and artist metadata, and derived aggregates.
 - **Not stored:** audio, passwords, or Spotify credentials in code.
 - **Secrets:** Lambdas read Spotify credentials from SSM Parameter Store.
-- **Retention:** the hot store expires plays after 7 days. Raw events move to cheaper storage after
-  90 and 365 days, and are **deleted after 2 years**.
+- **Retention:** listening history in S3 is kept forever. The DynamoDB hot store holds only the
+  last 7 days.
 - **Public:** the dashboard and its data file are readable by anyone with the URL.
 
 ## Costs
