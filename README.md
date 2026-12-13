@@ -72,6 +72,23 @@ Copy `.env.example` to `.env` for local scripts only (never commit `.env`).
 | `ENVIRONMENT` | No | Environment label (e.g., `development`) |
 | `DASHBOARD_DATA_URL` | No | Dashboard JSON URL for local UI testing |
 
+### AWS access
+
+Use temporary credentials, not access keys. This needs AWS CLI 2.32 or later.
+
+```bash
+# Once per machine: a profile that Terraform and SDKs can read
+aws configure set profile.spotify-lifecycle.credential_process \
+  "aws configure export-credentials --profile default --format process"
+aws configure set profile.spotify-lifecycle.region us-east-1
+
+# Each session (lasts up to 12 hours)
+aws login
+```
+
+Set `AWS_PROFILE=spotify-lifecycle` in `.env`, or export it before running Terraform.
+Tests use fake credentials and need no sign-in.
+
 ### Spotify OAuth (refresh token)
 
 Spotify refresh tokens for user-authorized apps expire after six months. When Spotify
