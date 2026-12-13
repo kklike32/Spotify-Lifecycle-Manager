@@ -1,197 +1,145 @@
 # Spotify Lifecycle Manager
 
-Serverless pipeline for Spotify listening analytics that ingests play history, deduplicates events, and serves a zero-query dashboard.
+Serverless pipeline for Spotify listening analytics. It ingests play history, deduplicates events
+and serves a static dashboard that needs no database queries.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 
-## Live Demo
-
-- Repo: <https://github.com/kklike32/Spotify-Lifecycle-Manager>
 - Dashboard: <https://duxm8wxkfwvhm.cloudfront.net>
-
-## Features
-
-- Cursor-based ingestion to avoid gaps in play history
-- Idempotent processing and dedupe keys
-- Hot store (DynamoDB) + cold store (S3) retention strategy
-- Precomputed, static dashboard JSON for zero-query reads
-- Optional weekly playlist automation is available for manual use, but its schedule is disabled by default
-
-## Tech Stack
-
-- Python 3.11+, Spotipy
-- AWS Lambda, EventBridge, DynamoDB, S3, CloudWatch
-- Terraform (infra)
-- Static dashboard (HTML/CSS/JS)
+- Repo: <https://github.com/kklike32/Spotify-Lifecycle-Manager>
 
 ## Architecture
 
 ```mermaid
 flowchart LR
   Spotify[Spotify API] --> Ingest[Ingest Lambda]
-  Ingest --> Hot[DynamoDB Hot Store]
-  Ingest --> Cold[S3 Cold Store]
+  Ingest --> Hot[DynamoDB hot store]
+  Ingest --> Cold[S3 raw events and daily summaries]
   Hot --> Enrich[Enrich Lambda]
-  Enrich --> Meta[DynamoDB Metadata]
-  Meta --> Aggregate[Aggregate Lambda]
+  Enrich --> Meta[DynamoDB metadata]
+  Cold --> Backfill[Backfill Lambda]
+  Backfill --> Cold
+  Cold --> Aggregate[Aggregate Lambda]
+  Meta --> Aggregate
   Aggregate --> Dash[S3 dashboard_data.json]
-  Dash --> Browser["Dashboard (Browser)"]
+  Dash --> CDN[CloudFront] --> Browser[Dashboard]
 ```
+
+| Job | Schedule (UTC) | Does |
+| --- | --- | --- |
+| ingest | hourly | Reads recent plays using a cursor |
+| enrich | hourly, at :05 | Caches track and artist metadata |
+| backfill | daily, 01:50 | Rebuilds missing daily summaries |
+| aggregate | daily, 08:01 | Writes `dashboard_data.json` |
+| playlist | Monday 08:00, **disabled by default** | Builds a weekly playlist |
+
+Built with Python, Spotipy, AWS (Lambda, EventBridge, DynamoDB, S3, CloudFront, CloudWatch),
+Terraform and a static HTML/CSS/JS dashboard.
 
 ## Setup
 
 ### Prerequisites
 
-- Spotify Developer App (Client ID + Client Secret)
-- AWS account with credentials configured locally
-- Terraform 1.0+
-- Python 3.11+ (recommended: `uv`)
+- A Spotify developer app (client ID and secret)
+- An AWS account
+- AWS CLI 2.32+, Terraform 1.10+, Python 3.11+ and [`uv`](https://docs.astral.sh/uv/)
 
-### Environment Variables
+```bash
+uv sync --extra dev
+cp .env.example .env   # local scripts only; never commit it
+```
 
-Copy `.env.example` to `.env` for local scripts only (never commit `.env`).
-
-| Variable | Required | Purpose |
-| --- | --- | --- |
-| `SPOTIFY_CLIENT_ID` | Yes | Spotify app client ID |
-| `SPOTIFY_CLIENT_SECRET` | Yes | Spotify app client secret |
-| `SPOTIFY_REFRESH_TOKEN` | Yes | OAuth refresh token for non-interactive runs |
-| `SPOTIFY_REDIRECT_URI` | No | OAuth redirect URI for refresh-token generation |
-| `SOURCE_PLAYLIST_ID` | No | Seed playlist ID for manual weekly playlist generation |
-| `LOOKBACK_DAYS` | No | Recent-play lookback window (default 7) |
-| `AGGREGATION_FREQUENCY_DAYS` | No | Aggregate window (default 7) |
-| `USER_ID` | No | Spotify user ID (`me` supported) |
-| `AWS_REGION` | No | AWS region (default `us-east-1`) |
-| `HOT_TABLE_NAME` | No | DynamoDB hot table name |
-| `TRACKS_TABLE_NAME` | No | DynamoDB tracks table name |
-| `ARTISTS_TABLE_NAME` | No | DynamoDB artists table name |
-| `STATE_TABLE_NAME` | No | DynamoDB state table name |
-| `RAW_BUCKET_NAME` | No | S3 raw data bucket |
-| `DASHBOARD_BUCKET_NAME` | No | S3 dashboard bucket |
-| `ENVIRONMENT` | No | Environment label (e.g., `development`) |
-| `DASHBOARD_DATA_URL` | No | Dashboard JSON URL for local UI testing |
+`.env.example` lists the variables. The required ones are `SPOTIFY_CLIENT_ID`,
+`SPOTIFY_CLIENT_SECRET` and `SPOTIFY_REFRESH_TOKEN`.
 
 ### AWS access
 
-Use temporary credentials, not access keys. This needs AWS CLI 2.32 or later.
+Use temporary credentials, not access keys.
 
 ```bash
-# Once per machine: a profile that Terraform and SDKs can read
+# Once per machine: a profile that Terraform can read
 aws configure set profile.spotify-lifecycle.credential_process \
   "aws configure export-credentials --profile default --format process"
 aws configure set profile.spotify-lifecycle.region us-east-1
 
 # Each session (lasts up to 12 hours)
 aws login
+export AWS_PROFILE=spotify-lifecycle
 ```
 
-Set `AWS_PROFILE=spotify-lifecycle` in `.env`, or export it before running Terraform.
-Tests use fake credentials and need no sign-in.
+Terraform also creates a read-only role, `spotify-lifecycle-agent-readonly`, for coding agents. To
+use it, add a profile that assumes it:
 
-### Spotify OAuth (refresh token)
+```bash
+aws configure set profile.spotify-agent.role_arn \
+  "arn:aws:iam::<account-id>:role/spotify-lifecycle-agent-readonly"
+aws configure set profile.spotify-agent.source_profile spotify-lifecycle
+aws configure set profile.spotify-agent.region us-east-1
+```
 
-Spotify refresh tokens for user-authorized apps expire after six months. When Spotify
-returns `invalid_grant`, the stored refresh token is expired or revoked: do not retry it.
-Generate a new token, then replace `SPOTIFY_REFRESH_TOKEN` locally or in AWS SSM Parameter
-Store for production use.
+### Spotify refresh token
 
 ```bash
 uv run python scripts/generate_spotify_refresh_token.py
 ```
 
-The helper reads `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, and optional
-`SPOTIFY_REDIRECT_URI` from `.env`; `--client-id`, `--client-secret`, and `--redirect-uri`
-can override those values.
+Spotify refresh tokens expire after six months. When Spotify returns `invalid_grant`, do not retry:
+generate a new token and replace it in `.env` and in SSM Parameter Store.
 
 ## Deploy
 
-### Terraform
+Follow [`infra/terraform/README.md`](infra/terraform/README.md) for the first deployment. It covers
+the state bucket, bucket names and SSM secrets you need to set for your own account.
+
+After that:
 
 ```bash
-cd infra/terraform
-cp terraform.tfvars.example terraform.tfvars
-# edit terraform.tfvars with your values
-terraform init
-terraform apply
+./scripts/deploy.sh lambda      # build the package, then terraform apply
+./scripts/deploy.sh dashboard   # build and upload the dashboard
 ```
 
-### Store Secrets in SSM
+`deploy.sh` with `lambda`, `terraform` or `all` applies Terraform **without asking first**. To
+review changes, run `terraform plan` yourself.
+
+## Development
 
 ```bash
-aws ssm put-parameter \
-  --name "/spotify-lifecycle/spotify/client_id" \
-  --value "YOUR_CLIENT_ID" \
-  --type "SecureString"
-
-aws ssm put-parameter \
-  --name "/spotify-lifecycle/spotify/client_secret" \
-  --value "YOUR_CLIENT_SECRET" \
-  --type "SecureString"
-
-aws ssm put-parameter \
-  --name "/spotify-lifecycle/spotify/refresh_token" \
-  --value "YOUR_REFRESH_TOKEN" \
-  --type "SecureString"
+make test        # tests use fake AWS credentials; no sign-in needed
+make lint
+make check       # format, lint and test
 ```
 
-To replace an expired refresh token, rerun the same command with `--overwrite`.
+To preview the dashboard locally, see [`dashboard/site/README.md`](dashboard/site/README.md).
+Operational scripts are described in [`scripts/README.md`](scripts/README.md).
 
-### Deploy App Components
+## Data and privacy
 
-```bash
-./scripts/deploy.sh all
-# or
-./scripts/deploy.sh lambda
-./scripts/deploy.sh dashboard
-```
-
-## Local Development
-
-```bash
-uv venv
-uv sync
-uv run pytest -q
-```
-
-Dashboard (static):
-
-```bash
-# Serve dashboard locally (simple option)
-python -m http.server --directory dashboard/site 8000
-```
-
-## Data & Privacy
-
-- Stored: track/artist metadata, play history events, and derived aggregates
-- Not stored: audio content, user passwords, or Spotify credentials in code
-- Tokens: refresh token should live in SSM Parameter Store for production
-- Retention: hot store uses TTL (default 7 days); cold store persists until deleted
-- Deletion: remove your S3 objects and DynamoDB tables to purge data
+- **Stored:** play history, track and artist metadata, and derived aggregates.
+- **Not stored:** audio, passwords, or Spotify credentials in code.
+- **Secrets:** Lambdas read Spotify credentials from SSM Parameter Store.
+- **Retention:** the hot store expires plays after 7 days. Raw events move to cheaper storage after
+  90 and 365 days, and are **deleted after 2 years**.
+- **Public:** the dashboard and its data file are readable by anyone with the URL.
 
 ## Costs
 
-Designed to be near-zero cost for personal use when using infrequent schedules and low data volumes. Costs rise with higher ingest frequency, long-term S3 retention, and CloudWatch logs.
+Designed to stay under about $1 a month for one listener. CloudWatch alarms are the part to watch:
+10 alarm metrics are free and this project uses 9.
 
 ## Troubleshooting
 
-- CORS errors: confirm CloudFront/S3 CORS settings and dashboard URL
-- Spotify 429: lower ingest frequency or add backoff
-- Missing history: verify cursor state and lookback window
-- Empty dashboard: confirm aggregate Lambda writes to S3
-
-## Roadmap
-
-- OAuth bootstrap CLI
-- Multi-user support
-- Optional Athena queries for ad-hoc analysis
+| Symptom | Check |
+| --- | --- |
+| Empty or old dashboard | Did the aggregate Lambda run and write to S3? |
+| Missing history | Ingest logs, and the cursor in the state table |
+| `invalid_grant` | Replace the refresh token |
+| Spotify 429 | Lower the ingest frequency |
 
 ## Contributing
 
-See `CONTRIBUTING.md` for setup, tests, and PR guidelines.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). Security reports: [`SECURITY.md`](SECURITY.md).
 
 ## License
 
-MIT — see `LICENSE`.
-
-Made by Keenan Kalra
+MIT, see [`LICENSE`](LICENSE). Made by Keenan Kalra.

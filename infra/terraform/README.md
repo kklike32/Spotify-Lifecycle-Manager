@@ -1,270 +1,69 @@
-# Spotify Lifecycle Manager - Terraform Infrastructure
+# Terraform infrastructure
 
-This directory contains Infrastructure as Code (IaC) for deploying the complete Spotify Lifecycle Manager to AWS.
+Deploys the whole pipeline to one AWS account.
 
-## What Gets Deployed
+| Area | Resources |
+| --- | --- |
+| Storage | 4 DynamoDB tables; S3 buckets for raw events and the dashboard |
+| Compute | 5 Lambdas (ingest, enrich, aggregate, backfill, playlist) and their EventBridge rules |
+| Delivery | CloudFront in front of a private dashboard bucket |
+| Monitoring | Log groups (7-day retention), CloudWatch alarms, SNS email, AWS Budget |
+| Access | Lambda execution role; read-only role for coding agents |
 
-**Storage:**
+See [AWS access](../../README.md#aws-access) for signing in.
 
-- 4 DynamoDB tables (play events, tracks, artists, state)
-- 2 S3 buckets (cold storage + static dashboard)
+## First deployment
 
-**Compute:**
-
-- 4 Lambda functions (ingest, enrich, playlist, aggregate)
-- 4 EventBridge rules; the weekly playlist rule is disabled by default
-
-**Monitoring:**
-
-- CloudWatch Log Groups (7-day retention)
-- CloudWatch Alarms (Lambda errors)
-- AWS Budget alerts (optional)
-
-**Security:**
-
-- IAM role with least-privilege permissions
-- SSM Parameter Store for secrets
-- S3 bucket policies and encryption
-
-## Prerequisites
-
-1. **Terraform** (>= 1.5.0)
+1. **State bucket.** `main.tf` stores state in `spotify-lifecycle-terraform-state-kk`. Create your
+   own versioned, encrypted bucket and change that name in `main.tf` and `agent_role.tf`.
+2. **Variables.**
 
    ```bash
-   brew install terraform
+   cp terraform.tfvars.example terraform.tfvars
    ```
 
-2. **AWS CLI** (>= 2.0)
+   Set `raw_bucket_name` and `dashboard_bucket_name` to names of your own; S3 names are global and
+   the defaults are taken. Set `budget_notification_email` to receive alarm and budget email.
+3. **Build, plan, apply.** The Lambda package must exist before Terraform can plan.
 
    ```bash
-   brew install awscli
-   aws configure
+   ./build_lambda_package.sh
+   terraform init
+   terraform plan -out=tfplan
+   terraform apply tfplan
    ```
 
-3. **AWS Account**
-   - See: `copilot/docs/cloud/ACCOUNT_SETUP.md`
+4. **Secrets.** Store them in SSM, not in `terraform.tfvars`:
 
-4. **Spotify API Credentials**
-   - See: `copilot/docs/spotify/OAUTH_SETUP.md`
+   ```bash
+   for name in client_id client_secret refresh_token; do
+     printf '%s: ' "$name"; read -rs value; echo
+     aws ssm put-parameter --name "/spotify-lifecycle/spotify/$name" \
+       --type SecureString --value "$value"
+   done
+   ```
 
-## Quick Start (One-Command Deployment)
+   To replace a value later, add `--overwrite`.
+5. **Confirm the SNS email.** Alarms are not delivered until you click the link.
+6. **Activate the `Project` cost allocation tag** under Billing > Cost allocation tags. The budget
+   filters on it and reads $0 until it is active.
+7. **Upload the dashboard** from the repo root: `./scripts/deploy.sh dashboard`.
 
-```bash
-# From repository root
-cd infra/terraform
+The dashboard URL is `https://$(terraform output -raw cloudfront_domain_name)`.
 
-# Run deployment script (interactive)
-./deploy.sh
-```
-
-The script will:
-
-1. Check prerequisites
-2. Initialize Terraform
-3. Validate configuration
-4. Show deployment plan
-5. Apply changes (after confirmation)
-6. Display outputs and next steps
-
-## Manual Deployment
-
-If you prefer manual control:
+## Changing things
 
 ```bash
-# 1. Copy terraform.tfvars template
-cp terraform.tfvars.example terraform.tfvars
-
-# 2. Edit terraform.tfvars with your values
-vim terraform.tfvars
-
-# 3. Initialize Terraform
-terraform init
-
-# 4. Validate configuration
+terraform fmt
 terraform validate
-
-# 5. Preview changes
-terraform plan
-
-# 6. Apply changes
-terraform apply
+terraform plan -out=tfplan
+terraform apply tfplan
 ```
 
-## Configuration
+`./deploy.sh` in this folder builds, plans and asks before applying. `../../scripts/deploy.sh`
+applies without asking.
 
-### Required Variables
-
-Edit `terraform.tfvars`:
-
-```hcl
-# AWS Configuration
-aws_region = "us-east-1"
-environment = "production"
-
-# Spotify Configuration
-# source_playlist_id is only needed if enable_playlist_schedule is true
-source_playlist_id = ""
-lookback_days = 7
-daily_trend_days = 365
-
-# Cost Guardrails (optional)
-budget_notification_email = "you@example.com"
-budget_limit_monthly = 5
-budget_time_period_start = "2026-06-01_00:00"
-```
-
-### Secrets Management
-
-**IMPORTANT:** Do NOT store secrets in `terraform.tfvars` or Terraform state.
-
-After deployment, create SSM parameters manually:
-
-```bash
-# Spotify API Client ID
-aws ssm put-parameter \
-  --name "/spotify-lifecycle/spotify/client_id" \
-  --value "YOUR_CLIENT_ID" \
-  --type "SecureString" \
-  --description "Spotify API client ID"
-
-# Spotify API Client Secret
-aws ssm put-parameter \
-  --name "/spotify-lifecycle/spotify/client_secret" \
-  --value "YOUR_CLIENT_SECRET" \
-  --type "SecureString" \
-  --description "Spotify API client secret"
-
-# Spotify OAuth Refresh Token
-aws ssm put-parameter \
-  --name "/spotify-lifecycle/spotify/refresh_token" \
-  --value "YOUR_REFRESH_TOKEN" \
-  --type "SecureString" \
-  --description "Spotify OAuth refresh token"
-```
-
-Spotify user refresh tokens expire after six months. If a scheduled run fails with
-`invalid_grant` or `SpotifyRefreshTokenExpiredError`, generate a new token from the
-repository root:
-
-```bash
-uv run python scripts/generate_spotify_refresh_token.py
-```
-
-Then replace the SSM value:
-
-```bash
-aws ssm put-parameter \
-  --name "/spotify-lifecycle/spotify/refresh_token" \
-  --value "NEW_REFRESH_TOKEN" \
-  --type "SecureString" \
-  --overwrite
-```
-
-## Post-Deployment Steps
-
-### 1. Upload Dashboard Files
-
-```bash
-# From repository root
-aws s3 sync dashboard/site/ s3://$(terraform -chdir=infra/terraform output -raw dashboard_bucket_name)/ \
-  --exclude "README.md" \
-  --cache-control "max-age=3600"
-```
-
-### 2. Test Lambda Functions
-
-```bash
-# Test ingestion
-aws lambda invoke \
-  --function-name spotify-lifecycle-ingest \
-  --log-type Tail \
-  /tmp/ingest-output.json
-
-# Test enrichment
-aws lambda invoke \
-  --function-name spotify-lifecycle-enrich \
-  --log-type Tail \
-  /tmp/enrich-output.json
-
-# Test aggregation
-aws lambda invoke \
-  --function-name spotify-lifecycle-aggregate \
-  --log-type Tail \
-  /tmp/aggregate-output.json
-```
-
-### 3. View Dashboard
-
-```bash
-# Get dashboard URL
-echo "https://$(terraform output -raw cloudfront_domain_name)"
-
-# Open in browser
-open "https://$(terraform output -raw cloudfront_domain_name)"
-```
-
-### 4. Confirm Budget Alerts (Optional)
-
-If you provided `budget_notification_email`, check your email for AWS Budget subscription confirmation.
-
-## Viewing Outputs
-
-```bash
-# Show all outputs
-terraform output
-
-# Show specific output
-terraform output cloudfront_domain_name
-
-# Show deployment summary (JSON)
-terraform output -json deployment_summary
-```
-
-## Updating Infrastructure
-
-```bash
-# 1. Edit Terraform files or variables
-vim variables.tf
-
-# 2. Preview changes
-terraform plan
-
-# 3. Apply changes
-terraform apply
-```
-
-## Destroying Infrastructure
-
-**WARNING:** This will delete all data (DynamoDB tables, S3 buckets).
-
-```bash
-# Preview what will be destroyed
-terraform plan -destroy
-
-# Destroy all resources
-terraform destroy
-```
-
-## Cost Estimates
-
-**Expected Monthly Cost:** $0.50 - $2.00
-
-**Free Tier (First 12 Months):**
-
-- Lambda: 1M requests, 400,000 GB-seconds (we use ~2,000)
-- DynamoDB: 25 GB storage, 25 RCU/WCU (we use <1 GB)
-- S3: 5 GB storage, 20,000 GET, 2,000 PUT (we use <1 GB)
-- CloudWatch: 5 GB logs, 10 alarm metrics (we use <100 MB, 9 alarm metrics)
-
-**After Free Tier:**
-
-- Storage: $0.018/month (DynamoDB) + $0.005/month (S3)
-- Compute: $0.28/month (Lambda)
-- Monitoring: $0.005/month (CloudWatch)
-
-See: `copilot/docs/cost/COST_PHILOSOPHY.md` for detailed analysis.
-
-## CloudWatch Alarm Triage Runbook
+## Alarms
 
 | Alarm (`spotify-lifecycle-` prefix) | Means | Look for |
 | --- | --- | --- |
@@ -275,91 +74,24 @@ See: `copilot/docs/cost/COST_PHILOSOPHY.md` for detailed analysis.
 | `aggregate-summary-rejected` | Aggregate dropped a summary | `summary rejected` in aggregate logs |
 
 ```bash
-python scripts/stream_logs.py <function> --since 3h
+python scripts/stream_logs.py <function> --since 3h   # from the repo root
 ```
 
-Treat the three summary alarms as data quality incidents.
+Treat the three summary alarms as data quality incidents. `ingest-summary-mismatch` normally shows
+"insufficient data", because it only receives data when something goes wrong.
 
-CloudWatch gives 10 alarm metrics free; these alarms use 9. The optional
-`aggregate_alarm_mode = "anomaly"` adds 3 and about $0.30 per month.
+**Keep alarms within the free tier.** CloudWatch bills per metric an alarm reads, and 10 are free.
+These use 9. Each handler logs `lambda_failed` once per failed run and runs at most hourly, so the
+error alarms must fire on 1. The optional `aggregate_alarm_mode = "anomaly"` adds 3 metrics, about
+$0.30 a month.
 
-## Troubleshooting
+## Read-only agent role
 
-### Terraform Init Fails
+`agent_role.tf` creates `spotify-lifecycle-agent-readonly`. It can inspect resources, logs, metrics
+and costs, and run `terraform plan -lock=false`. It cannot write, read SSM parameter values or table
+items, or read raw events.
 
-```bash
-# Clear Terraform cache
-trash .terraform .terraform.lock.hcl
+## Destroying
 
-# Re-initialize
-terraform init
-```
-
-### AWS Credentials Not Found
-
-```bash
-# Configure AWS CLI
-aws configure
-
-# Verify credentials
-aws sts get-caller-identity
-```
-
-### S3 Bucket Name Conflicts
-
-S3 bucket names are globally unique. The Terraform configuration automatically appends your AWS account ID to bucket names to avoid conflicts.
-
-If you still encounter conflicts, edit `terraform.tfvars`:
-
-```hcl
-raw_bucket_name = "my-unique-spotify-raw"
-dashboard_bucket_name = "my-unique-spotify-dashboard"
-```
-
-### Lambda Deployment Package Too Large
-
-The Terraform configuration packages all Python code from `src/`. If the package exceeds Lambda limits (50 MB compressed), consider:
-
-1. Using Lambda Layers for dependencies
-2. Excluding unnecessary files in `lambda.tf` (already configured)
-3. Building deployment package separately
-
-## File Structure
-
-```
-infra/terraform/
-├── main.tf              # Provider configuration
-├── variables.tf         # Input variables
-├── outputs.tf           # Output values
-├── dynamodb.tf          # DynamoDB tables
-├── s3.tf                # S3 buckets
-├── iam.tf               # IAM roles and policies
-├── lambda.tf            # Lambda functions
-├── eventbridge.tf       # EventBridge schedules
-├── alarms.tf            # CloudWatch alarms
-├── budget.tf            # AWS Budget
-├── secrets.tf           # SSM Parameter Store
-├── terraform.tfvars.example  # Configuration template
-├── deploy.sh            # One-command deployment script
-├── .gitignore           # Git ignore patterns
-└── README.md            # This file
-```
-
-## Documentation
-
-- **Architecture:** `copilot/docs/architecture/OVERVIEW.md`
-- **Deployment Guide:** `copilot/docs/cloud/DEPLOYMENT.md`
-- **Cost Guardrails:** `copilot/docs/cloud/COST_GUARDRAILS.md`
-- **Security Model:** `copilot/docs/cloud/SECURITY_MODEL.md`
-
-## Support
-
-For issues or questions:
-
-1. Check documentation: `copilot/docs/`
-2. Review runbooks: `copilot/docs/runbooks/`
-3. Inspect CloudWatch Logs: `aws logs tail /aws/lambda/spotify-lifecycle-ingest --follow`
-
-## License
-
-Personal project. Not licensed for distribution.
+`terraform destroy` deletes the tables and, if empty, the buckets. Run `terraform plan -destroy`
+first and export any data you want to keep.

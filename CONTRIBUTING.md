@@ -2,27 +2,23 @@
 
 Thanks for helping improve Spotify Lifecycle Manager!
 
-## Development Setup
+## Development setup
 
 ```bash
-uv venv
-uv sync
+uv sync --extra dev
 ```
 
-## Tests
+## Tests and linting
 
 ```bash
-uv run pytest -q
+make test    # no AWS account needed; tests use fake credentials
+make lint
+make fmt
 ```
 
-## Linting
+For Terraform changes, also run `terraform fmt`, `terraform validate` and `make tf-validate-tags`.
 
-```bash
-uv run ruff check .
-uv run black .
-```
-
-## Pull Requests
+## Pull requests
 
 - Keep PRs focused and small
 - Include tests for behavioral changes
