@@ -4,9 +4,7 @@
 # _handle_error() in lambda_handler.py catches exceptions and returns a normal
 # dict (statusCode 500) instead of re-raising, so these invocations never
 # increment the built-in AWS/Lambda "Errors" metric. These filters catch that
-# case from the "lambda_failed" log key shared by every handler, and are
-# combined into each function's existing error alarm below (no new alarm
-# resources, so no additional per-alarm cost).
+# case from the "lambda_failed" log key shared by every handler.
 
 resource "aws_cloudwatch_log_metric_filter" "ingest_lambda_failed" {
   name           = "${var.project_name}-ingest-lambda-failed"
@@ -71,49 +69,28 @@ resource "aws_cloudwatch_log_metric_filter" "backfill_lambda_failed" {
 # -----------------------------------------------------------------------------
 # CloudWatch Alarms: Lambda Function Errors
 # -----------------------------------------------------------------------------
-# Each alarm sums the built-in AWS/Lambda "Errors" metric (runtime crashes,
-# timeouts, OOM) with the "lambda_failed" log metric above (caught application
-# errors, e.g. expired Spotify refresh token) via metric math, so either
-# failure mode trips the same alarm and reaches the same SNS subscription.
+# Cost: CloudWatch bills per metric an alarm reads, and 10 are free. Metric math
+# counts each metric, so keep the total across all alarms at 10 or fewer.
+#
+# - One alarm per function on its "lambda_failed" log metric (caught errors).
+#   A handler logs that once per failed run, and no function runs more than once
+#   an hour, so the threshold must be 1.
+# - One shared alarm on account-wide AWS/Lambda Errors (crashes, timeouts, OOM).
+# -----------------------------------------------------------------------------
 
-# Ingest Lambda Error Alarm
+# Ingestion Lambda Error Alarm
 resource "aws_cloudwatch_metric_alarm" "ingest_errors" {
   alarm_name          = "${var.project_name}-ingest-errors"
-  alarm_description   = "Alert when ingestion Lambda has errors (runtime crashes or caught application errors)"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  threshold           = 2 # Alert if 2+ errors in 1 hour
+  alarm_description   = "Ingestion Lambda caught an error. Search its logs for 'lambda_failed'."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 1
+  metric_name         = aws_cloudwatch_log_metric_filter.ingest_lambda_failed.metric_transformation[0].name
+  namespace           = var.project_name
+  period              = 3600
+  statistic           = "Sum"
+  threshold           = 1
   treat_missing_data  = "notBreaching"
-
-  metric_query {
-    id          = "e1"
-    expression  = "m1 + FILL(m2, 0)"
-    label       = "ingest_total_errors"
-    return_data = true
-  }
-
-  metric_query {
-    id = "m1"
-    metric {
-      metric_name = "Errors"
-      namespace   = "AWS/Lambda"
-      period      = 3600
-      stat        = "Sum"
-      dimensions = {
-        FunctionName = aws_lambda_function.ingest.function_name
-      }
-    }
-  }
-
-  metric_query {
-    id = "m2"
-    metric {
-      metric_name = aws_cloudwatch_log_metric_filter.ingest_lambda_failed.metric_transformation[0].name
-      namespace   = var.project_name
-      period      = 3600
-      stat        = "Sum"
-    }
-  }
 
   alarm_actions = var.budget_notification_email != "" ? [aws_sns_topic.alarms[0].arn] : []
 
@@ -123,44 +100,19 @@ resource "aws_cloudwatch_metric_alarm" "ingest_errors" {
   }
 }
 
-# Enrich Lambda Error Alarm
+# Enrichment Lambda Error Alarm
 resource "aws_cloudwatch_metric_alarm" "enrich_errors" {
   alarm_name          = "${var.project_name}-enrich-errors"
-  alarm_description   = "Alert when enrichment Lambda has errors (runtime crashes or caught application errors)"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  threshold           = 2
+  alarm_description   = "Enrichment Lambda caught an error. Search its logs for 'lambda_failed'."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 1
+  metric_name         = aws_cloudwatch_log_metric_filter.enrich_lambda_failed.metric_transformation[0].name
+  namespace           = var.project_name
+  period              = 3600
+  statistic           = "Sum"
+  threshold           = 1
   treat_missing_data  = "notBreaching"
-
-  metric_query {
-    id          = "e1"
-    expression  = "m1 + FILL(m2, 0)"
-    label       = "enrich_total_errors"
-    return_data = true
-  }
-
-  metric_query {
-    id = "m1"
-    metric {
-      metric_name = "Errors"
-      namespace   = "AWS/Lambda"
-      period      = 3600
-      stat        = "Sum"
-      dimensions = {
-        FunctionName = aws_lambda_function.enrich.function_name
-      }
-    }
-  }
-
-  metric_query {
-    id = "m2"
-    metric {
-      metric_name = aws_cloudwatch_log_metric_filter.enrich_lambda_failed.metric_transformation[0].name
-      namespace   = var.project_name
-      period      = 3600
-      stat        = "Sum"
-    }
-  }
 
   alarm_actions = var.budget_notification_email != "" ? [aws_sns_topic.alarms[0].arn] : []
 
@@ -170,44 +122,18 @@ resource "aws_cloudwatch_metric_alarm" "enrich_errors" {
   }
 }
 
-# Playlist Lambda Error Alarm
+# Weekly playlist Lambda Error Alarm
 resource "aws_cloudwatch_metric_alarm" "playlist_errors" {
   alarm_name          = "${var.project_name}-playlist-errors"
-  alarm_description   = "Alert when weekly playlist Lambda has errors (runtime crashes or caught application errors)"
-  comparison_operator = "GreaterThanThreshold"
+  alarm_description   = "Weekly playlist Lambda caught an error. Search its logs for 'lambda_failed'."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
   evaluation_periods  = 1
-  threshold           = 1 # Alert on any error (weekly runs only)
+  metric_name         = aws_cloudwatch_log_metric_filter.playlist_lambda_failed.metric_transformation[0].name
+  namespace           = var.project_name
+  period              = 3600
+  statistic           = "Sum"
+  threshold           = 1
   treat_missing_data  = "notBreaching"
-
-  metric_query {
-    id          = "e1"
-    expression  = "m1 + FILL(m2, 0)"
-    label       = "playlist_total_errors"
-    return_data = true
-  }
-
-  metric_query {
-    id = "m1"
-    metric {
-      metric_name = "Errors"
-      namespace   = "AWS/Lambda"
-      period      = 3600
-      stat        = "Sum"
-      dimensions = {
-        FunctionName = aws_lambda_function.playlist.function_name
-      }
-    }
-  }
-
-  metric_query {
-    id = "m2"
-    metric {
-      metric_name = aws_cloudwatch_log_metric_filter.playlist_lambda_failed.metric_transformation[0].name
-      namespace   = var.project_name
-      period      = 3600
-      stat        = "Sum"
-    }
-  }
 
   alarm_actions = var.budget_notification_email != "" ? [aws_sns_topic.alarms[0].arn] : []
 
@@ -217,44 +143,18 @@ resource "aws_cloudwatch_metric_alarm" "playlist_errors" {
   }
 }
 
-# Aggregate Lambda Error Alarm
+# Aggregation Lambda Error Alarm
 resource "aws_cloudwatch_metric_alarm" "aggregate_errors" {
   alarm_name          = "${var.project_name}-aggregate-errors"
-  alarm_description   = "Alert when aggregation Lambda has errors (runtime crashes or caught application errors)"
-  comparison_operator = "GreaterThanThreshold"
+  alarm_description   = "Aggregation Lambda caught an error. Search its logs for 'lambda_failed'."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
   evaluation_periods  = 1
+  metric_name         = aws_cloudwatch_log_metric_filter.aggregate_lambda_failed.metric_transformation[0].name
+  namespace           = var.project_name
+  period              = 3600
+  statistic           = "Sum"
   threshold           = 1
   treat_missing_data  = "notBreaching"
-
-  metric_query {
-    id          = "e1"
-    expression  = "m1 + FILL(m2, 0)"
-    label       = "aggregate_total_errors"
-    return_data = true
-  }
-
-  metric_query {
-    id = "m1"
-    metric {
-      metric_name = "Errors"
-      namespace   = "AWS/Lambda"
-      period      = 3600
-      stat        = "Sum"
-      dimensions = {
-        FunctionName = aws_lambda_function.aggregate.function_name
-      }
-    }
-  }
-
-  metric_query {
-    id = "m2"
-    metric {
-      metric_name = aws_cloudwatch_log_metric_filter.aggregate_lambda_failed.metric_transformation[0].name
-      namespace   = var.project_name
-      period      = 3600
-      stat        = "Sum"
-    }
-  }
 
   alarm_actions = var.budget_notification_email != "" ? [aws_sns_topic.alarms[0].arn] : []
 
@@ -267,47 +167,43 @@ resource "aws_cloudwatch_metric_alarm" "aggregate_errors" {
 # Backfill Lambda Error Alarm
 resource "aws_cloudwatch_metric_alarm" "backfill_errors" {
   alarm_name          = "${var.project_name}-backfill-errors"
-  alarm_description   = "Alert when backfill Lambda has errors (runtime crashes or caught application errors)"
-  comparison_operator = "GreaterThanThreshold"
+  alarm_description   = "Backfill Lambda caught an error. Search its logs for 'lambda_failed'."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
   evaluation_periods  = 1
+  metric_name         = aws_cloudwatch_log_metric_filter.backfill_lambda_failed.metric_transformation[0].name
+  namespace           = var.project_name
+  period              = 3600
+  statistic           = "Sum"
   threshold           = 1
   treat_missing_data  = "notBreaching"
-
-  metric_query {
-    id          = "e1"
-    expression  = "m1 + FILL(m2, 0)"
-    label       = "backfill_total_errors"
-    return_data = true
-  }
-
-  metric_query {
-    id = "m1"
-    metric {
-      metric_name = "Errors"
-      namespace   = "AWS/Lambda"
-      period      = 3600
-      stat        = "Sum"
-      dimensions = {
-        FunctionName = aws_lambda_function.backfill.function_name
-      }
-    }
-  }
-
-  metric_query {
-    id = "m2"
-    metric {
-      metric_name = aws_cloudwatch_log_metric_filter.backfill_lambda_failed.metric_transformation[0].name
-      namespace   = var.project_name
-      period      = 3600
-      stat        = "Sum"
-    }
-  }
 
   alarm_actions = var.budget_notification_email != "" ? [aws_sns_topic.alarms[0].arn] : []
 
   tags = {
     Name        = "${var.project_name}-backfill-errors"
     Description = "Backfill Lambda error alarm"
+  }
+}
+
+# Crash Alarm: every Lambda in this account and region
+resource "aws_cloudwatch_metric_alarm" "lambda_crashes" {
+  alarm_name          = "${var.project_name}-lambda-crashes"
+  alarm_description   = "A Lambda crashed or timed out. Check the Errors metric by function to find which one."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 1
+  metric_name         = "Errors"
+  namespace           = "AWS/Lambda" # no dimensions: sums all functions
+  period              = 3600
+  statistic           = "Sum"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = var.budget_notification_email != "" ? [aws_sns_topic.alarms[0].arn] : []
+
+  tags = {
+    Name        = "${var.project_name}-lambda-crashes"
+    Description = "Lambda crash and timeout alarm"
   }
 }
 
@@ -360,7 +256,7 @@ resource "aws_cloudwatch_metric_alarm" "aggregate_total_play_count_high_static" 
   }
 }
 
-# Aggregate total play count anomaly alarm (recommended mode)
+# Aggregate total play count anomaly alarm (off by default: bills 3 alarm metrics)
 resource "aws_cloudwatch_metric_alarm" "aggregate_total_play_count_high_anomaly" {
   count               = var.aggregate_alarm_mode == "anomaly" ? 1 : 0
   alarm_name          = "${var.project_name}-aggregate-total-play-count-high"
@@ -497,7 +393,7 @@ resource "aws_cloudwatch_metric_alarm" "ingest_summary_write_failed_alarm" {
   namespace           = var.project_name
   period              = 3600 # 1 hour window
   statistic           = "Sum"
-  threshold           = 3 # Alert if 3+ failures in an hour
+  threshold           = 1 # Ingest runs hourly and continues past a failed write
   treat_missing_data  = "notBreaching"
 
   alarm_actions = var.budget_notification_email != "" ? [aws_sns_topic.alarms[0].arn] : []

@@ -168,6 +168,11 @@ output "aggregate_error_alarm_arn" {
   value       = aws_cloudwatch_metric_alarm.aggregate_errors.arn
 }
 
+output "lambda_crash_alarm_arn" {
+  description = "ARN of the CloudWatch alarm for Lambda crashes and timeouts"
+  value       = aws_cloudwatch_metric_alarm.lambda_crashes.arn
+}
+
 # -----------------------------------------------------------------------------
 # IAM Role Outputs
 # -----------------------------------------------------------------------------

@@ -15,7 +15,7 @@ resource "aws_budgets_budget" "monthly" {
   cost_filter {
     name = "TagKeyValue"
     values = [
-      "Project$SpotifyLifecycleManager"
+      "user:Project$SpotifyLifecycleManager"
     ]
   }
 

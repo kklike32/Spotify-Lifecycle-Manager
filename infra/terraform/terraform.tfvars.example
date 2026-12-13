@@ -97,7 +97,7 @@ budget_notification_email = ""
 # aggregate_schedule = "cron(0 2 * * ? *)"   # Daily 2am UTC
 
 # Aggregate alarm mode
-# aggregate_alarm_mode = "anomaly"            # "anomaly" (recommended) or "static"
+# aggregate_alarm_mode = "off"                # "off", "anomaly" (adds $0.30/month) or "static"
 # aggregate_anomaly_sensitivity = 2
 # aggregate_total_play_count_threshold = 2000 # legacy static mode only
 

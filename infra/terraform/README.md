@@ -254,7 +254,7 @@ terraform destroy
 - Lambda: 1M requests, 400,000 GB-seconds (we use ~2,000)
 - DynamoDB: 25 GB storage, 25 RCU/WCU (we use <1 GB)
 - S3: 5 GB storage, 20,000 GET, 2,000 PUT (we use <1 GB)
-- CloudWatch: 5 GB logs, 10 alarms (we use <100 MB, 4 alarms)
+- CloudWatch: 5 GB logs, 10 alarm metrics (we use <100 MB, 9 alarm metrics)
 
 **After Free Tier:**
 
@@ -266,45 +266,22 @@ See: `copilot/docs/cost/COST_PHILOSOPHY.md` for detailed analysis.
 
 ## CloudWatch Alarm Triage Runbook
 
-When you receive an alarm email:
+| Alarm (`spotify-lifecycle-` prefix) | Means | Look for |
+| --- | --- | --- |
+| `<function>-errors` | The handler caught an error | `lambda_failed` in that function's logs |
+| `lambda-crashes` | A Lambda crashed or timed out | `AWS/Lambda` `Errors` by function |
+| `ingest-summary-mismatch` | A daily play count decreased | `count DECREASED` in ingest logs |
+| `ingest-summary-write-failed` | A daily summary was not written | `daily_summary_write_failed` |
+| `aggregate-summary-rejected` | Aggregate dropped a summary | `summary rejected` in aggregate logs |
 
 ```bash
-# 1) Check current alarm state/config
-aws cloudwatch describe-alarms \
-  --region us-east-1 \
-  --alarm-names spotify-lifecycle-aggregate-total-play-count-high
-
-# 2) Check recent state transitions
-aws cloudwatch describe-alarm-history \
-  --region us-east-1 \
-  --alarm-name spotify-lifecycle-aggregate-total-play-count-high \
-  --history-item-type StateUpdate \
-  --max-records 20
-
-# 3) Inspect the underlying metric trend
-aws cloudwatch get-metric-statistics \
-  --region us-east-1 \
-  --namespace spotify-lifecycle \
-  --metric-name aggregate_total_play_count \
-  --start-time 2026-03-01T00:00:00Z \
-  --end-time 2026-03-10T00:00:00Z \
-  --period 3600 \
-  --statistics Maximum
-
-# 4) Correlate with aggregate Lambda EMF payloads
-aws logs filter-log-events \
-  --region us-east-1 \
-  --log-group-name /aws/lambda/spotify-lifecycle-aggregate \
-  --start-time 1772668800000 \
-  --end-time 1773100800000 \
-  --filter-pattern "aggregate_total_play_count"
+python scripts/stream_logs.py <function> --since 3h
 ```
 
-Decision tree:
+Treat the three summary alarms as data quality incidents.
 
-1. If metric follows historical pattern and alarm clears quickly, treat as expected growth/noise.
-2. If metric jumps outside normal trend band, treat as anomaly and investigate data ingestion/backfill.
-3. If data drops or mismatch alarms fire (`ingest-summary-mismatch`, `aggregate-summary-rejected`), treat as data quality incident.
+CloudWatch gives 10 alarm metrics free; these alarms use 9. The optional
+`aggregate_alarm_mode = "anomaly"` adds 3 and about $0.30 per month.
 
 ## Troubleshooting
 

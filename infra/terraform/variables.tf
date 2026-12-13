@@ -176,13 +176,13 @@ variable "aggregate_schedule" {
 # -----------------------------------------------------------------------------
 
 variable "aggregate_alarm_mode" {
-  description = "Aggregate total play count alarm mode: 'anomaly' (recommended) or 'static' (legacy threshold)"
+  description = "Aggregate total play count alarm mode: 'off' (default), 'anomaly' or 'static' (legacy threshold)"
   type        = string
-  default     = "anomaly"
+  default     = "off"
 
   validation {
-    condition     = contains(["anomaly", "static"], var.aggregate_alarm_mode)
-    error_message = "aggregate_alarm_mode must be one of: anomaly, static."
+    condition     = contains(["off", "anomaly", "static"], var.aggregate_alarm_mode)
+    error_message = "aggregate_alarm_mode must be one of: off, anomaly, static."
   }
 }
 

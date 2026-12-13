@@ -42,7 +42,7 @@ class DashboardHealthChecker:
         self.days_to_check = days_to_check
         self.verbose = verbose
         self.s3_bucket = "spotify-dashboard-kk"
-        self.cloudfront_url = "https://d2vjk97t08aaas.cloudfront.net"
+        self.cloudfront_url = "https://duxm8wxkfwvhm.cloudfront.net"
         self.issues: list[str] = []
         self.warnings: list[str] = []
 
