@@ -28,6 +28,7 @@ from spotify_lifecycle.history.reconcile import (
 )
 from spotify_lifecycle.history.rows import PACIFIC, TRACK_PREFIX, is_counted, pacific_year, parse_ts
 from spotify_lifecycle.history.store import ConcurrentWriteError, HistoryStore
+from spotify_lifecycle.utils.logfmt import with_fields
 
 logger = logging.getLogger(__name__)
 
@@ -114,13 +115,11 @@ def merge_new_plays(store: HistoryStore) -> Optional[MergeResult]:
             logger.warning("history state changed during merge; retrying next run")
             result.complete = False
 
-    logger.info(
-        "history_merge_complete",
-        extra={
-            "objects_read": result.objects_read,
-            "plays_added": result.plays_added,
-            "years_written": result.years_written,
-            "complete": result.complete,
-        },
-    )
+    fields = {
+        "objects_read": result.objects_read,
+        "plays_added": result.plays_added,
+        "years_written": ",".join(map(str, result.years_written)) or "none",
+        "complete": result.complete,
+    }
+    logger.info(with_fields("history_merge_complete", fields), extra=fields)
     return result

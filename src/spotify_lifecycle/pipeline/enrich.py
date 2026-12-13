@@ -30,6 +30,7 @@ from typing import Any, Callable, Optional
 from spotify_lifecycle.models import ArtistMetadata, TrackMetadata
 from spotify_lifecycle.spotify.client import SpotifyClient
 from spotify_lifecycle.storage.dynamo import DynamoDBClient
+from spotify_lifecycle.utils.logfmt import with_fields
 
 logger = logging.getLogger(__name__)
 
@@ -812,10 +813,13 @@ def enrich_tracks_batch(
     for model in models.values():
         dynamo_client.write_track_metadata(tracks_table, model)  # cache-once
     if unavailable or stopped:
-        logger.warning(
-            "track enrichment incomplete",
-            extra={"unavailable": len(unavailable), "stopped": stopped, "fetched": len(models)},
-        )
+        fields = {
+            "requested": len(track_ids),
+            "fetched": len(models),
+            "unavailable": len(unavailable),
+            "stopped": stopped or "no",
+        }
+        logger.warning(with_fields("track enrichment incomplete", fields), extra=fields)
     return {uri: model.model_dump(mode="json") for uri, model in models.items()}
 
 
@@ -833,8 +837,11 @@ def enrich_artists_batch(
     for model in models.values():
         dynamo_client.write_artist_metadata(artists_table, model)  # cache-once keeps genres
     if unavailable or stopped:
-        logger.warning(
-            "artist enrichment incomplete",
-            extra={"unavailable": len(unavailable), "stopped": stopped, "fetched": len(models)},
-        )
+        fields = {
+            "requested": len(artist_ids),
+            "fetched": len(models),
+            "unavailable": len(unavailable),
+            "stopped": stopped or "no",
+        }
+        logger.warning(with_fields("artist enrichment incomplete", fields), extra=fields)
     return {uri: model.model_dump(mode="json") for uri, model in models.items()}

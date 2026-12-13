@@ -352,3 +352,39 @@ class TestMetadataLoading:
         ids = [f"spotify:track:{i:022d}" for i in range(300)]
         aggregate.load_metadata(ids, dynamo, "tracks", "artists", spotify_client=spotify)
         assert spotify.get_tracks.call_count == 2
+
+
+class TestLogCounts:
+    """The Lambda runtime prints only the message, so the counts must be in it."""
+
+    def test_metadata_loaded_message_carries_counts(self, caplog):
+        from spotify_lifecycle.pipeline.aggregate import load_metadata
+
+        spotify = MagicMock()
+        spotify.get_tracks.side_effect = lambda ids: [None] * len(ids)
+        dynamo, _ = dynamo_with({A: {"name": "Known", "artist_ids": [], "artist_names": []}}, {})
+        names = {B: {"track": B, "name": "Removed", "artist": "Y", "album": "Al"}}
+        caplog.set_level("INFO")
+        load_metadata([A, B], dynamo, "tracks", "artists", spotify, fallback_names=names)
+        messages = [r.getMessage() for r in caplog.records]
+        loaded = next(m for m in messages if m.startswith("metadata_loaded "))
+        assert "tracks=2 tracks_cached=1 tracks_fetched=0 tracks_export_names=1" in loaded
+        assert "tracks_unnamed=0" in loaded
+        incomplete = next(m for m in messages if m.startswith("track enrichment incomplete"))
+        assert "requested=1 fetched=0 unavailable=1 stopped=no" in incomplete
+
+    def test_merge_message_carries_counts(self, caplog):
+        from spotify_lifecycle.history.merge import merge_new_plays
+
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        s3 = FakeS3(clock=start)
+        store = HistoryStore(s3, BUCKET)
+        store.write_state({"watermark": start.isoformat()}, None)
+        s3.tick(hours=2)
+        s3.put_raw(BUCKET, "dt=2026-12-01/events_x.jsonl", [raw_event("2026-12-01T20:00:00Z")])
+        caplog.set_level("INFO")
+        merge_new_plays(store)
+        message = next(r.getMessage() for r in caplog.records if "history_merge_complete" in r.msg)
+        assert message == (
+            "history_merge_complete objects_read=1 plays_added=1 years_written=2026 complete=True"
+        )
