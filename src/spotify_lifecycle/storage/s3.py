@@ -14,8 +14,9 @@ For cost analysis, see: copilot/docs/cost/ANALYTICS_COSTS.md
 
 import json
 import logging
+import uuid
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Iterator, Optional
 from zoneinfo import ZoneInfo
 
@@ -26,6 +27,14 @@ from spotify_lifecycle.models import PlayEvent
 
 logger = logging.getLogger(__name__)
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
+
+
+def _raw_object_key(partition_date: datetime) -> str:
+    """New raw object key. The random suffix keeps two runs in the same second from
+    overwriting each other (the bucket is append-only)."""
+    timestamp = datetime.now(timezone.utc).strftime("%H%M%S")
+    partition_key = partition_date.strftime("%Y-%m-%d")
+    return f"dt={partition_key}/events_{timestamp}_{uuid.uuid4().hex[:8]}.jsonl"
 
 
 class S3ColdStore:
@@ -89,9 +98,7 @@ class S3ColdStore:
             raise ValueError("Cannot write empty events list")
 
         # Generate unique file key (append-only, never overwrite)
-        timestamp = datetime.utcnow().strftime("%H%M%S")
-        partition_key = partition_date.strftime("%Y-%m-%d")
-        object_key = f"dt={partition_key}/events_{timestamp}.jsonl"
+        object_key = _raw_object_key(partition_date)
 
         # Serialize to JSONL (one JSON per line)
         jsonl_lines = [event.model_dump_json() for event in events]
@@ -127,9 +134,7 @@ class S3ColdStore:
         if not events:
             raise ValueError("Cannot write empty events list")
 
-        timestamp = datetime.utcnow().strftime("%H%M%S")
-        partition_key = partition_date.strftime("%Y-%m-%d")
-        object_key = f"dt={partition_key}/events_{timestamp}.jsonl"
+        object_key = _raw_object_key(partition_date)
 
         jsonl_lines = [json.dumps(event) for event in events]
         content = "\n".join(jsonl_lines) + "\n"

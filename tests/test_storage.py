@@ -12,6 +12,7 @@ These tests verify:
 
 # Import mocks from local directory
 import json
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -614,20 +615,15 @@ def test_cold_store_append_only_behavior():
 
     partition_date = datetime(2025, 1, 15)
 
-    # Mock datetime to control timestamp
+    # Two writes in the same second must still get different keys
     with patch("spotify_lifecycle.storage.s3.datetime") as mock_datetime:
-        # First write at 10:00:00
-        mock_datetime.utcnow.return_value = datetime(2025, 1, 15, 10, 0, 0)
+        mock_datetime.now.return_value = datetime(2025, 1, 15, 10, 0, 0)
         key1 = store.write_play_events("test-bucket", partition_date, events)
-
-        # Second write at 10:00:01 (1 second later)
-        mock_datetime.utcnow.return_value = datetime(2025, 1, 15, 10, 0, 1)
         key2 = store.write_play_events("test-bucket", partition_date, events)
 
-    # Verify different keys (no overwrite)
     assert key1 != key2
-    assert key1 == "dt=2025-01-15/events_100000.jsonl"
-    assert key2 == "dt=2025-01-15/events_100001.jsonl"
+    assert re.fullmatch(r"dt=2025-01-15/events_100000_[0-9a-f]{8}\.jsonl", key1)
+    assert re.fullmatch(r"dt=2025-01-15/events_100000_[0-9a-f]{8}\.jsonl", key2)
 
     # Verify both writes called S3 (no overwrite)
     assert store.s3.put_object.call_count == 2

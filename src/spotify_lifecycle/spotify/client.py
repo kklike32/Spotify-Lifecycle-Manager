@@ -133,6 +133,25 @@ class SpotifyClient:
 
         return self.sp.artist(artist_id)
 
+    def get_tracks(self, track_ids: list[str]) -> list[Optional[dict]]:
+        """Get up to 50 tracks in one request (Get Several Tracks).
+
+        Returns one entry per requested ID, in order; `None` for IDs Spotify cannot return.
+        """
+        if not self.sp:
+            raise RuntimeError("Not authenticated.")
+        if len(track_ids) > 50:
+            raise ValueError("at most 50 track IDs per request")
+        return self.sp.tracks(track_ids).get("tracks", [])
+
+    def get_artists(self, artist_ids: list[str]) -> list[Optional[dict]]:
+        """Get up to 50 artists in one request (Get Several Artists)."""
+        if not self.sp:
+            raise RuntimeError("Not authenticated.")
+        if len(artist_ids) > 50:
+            raise ValueError("at most 50 artist IDs per request")
+        return self.sp.artists(artist_ids).get("artists", [])
+
     def get_audio_features(self, track_id: str) -> dict:
         """Get audio features for a track.
 

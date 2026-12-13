@@ -39,10 +39,12 @@ For deployment instructions, see:
 import json
 import logging
 import os
-from typing import Any, Dict
+import time
+from typing import Any, Dict, Optional
 
 import boto3
 
+from spotify_lifecycle.history.store import HistoryStore
 from spotify_lifecycle.pipeline.aggregate import build_dashboard_data
 from spotify_lifecycle.pipeline.backfill import check_and_backfill_summaries
 from spotify_lifecycle.pipeline.enrich import run_enrichment
@@ -176,6 +178,22 @@ def get_s3_dashboard_client() -> S3DashboardStore:
     return _s3_dashboard_client
 
 
+# Seconds kept free after the last Spotify enrichment request, for the rest of the run.
+ENRICHMENT_RESERVE_SECONDS = 45
+
+
+def _enrichment_deadline(context: Any) -> Optional[float]:
+    """`time.monotonic()` value after which the aggregate starts no Spotify request."""
+    remaining = getattr(context, "get_remaining_time_in_millis", None)
+    try:
+        millis = int(remaining()) if callable(remaining) else None
+    except (TypeError, ValueError):
+        millis = None
+    if millis is None:
+        return None
+    return time.monotonic() + millis / 1000 - ENRICHMENT_RESERVE_SECONDS
+
+
 def _handle_error(e: Exception) -> Dict[str, Any]:
     """Standard error handler for all Lambda functions."""
     logger.error(
@@ -295,10 +313,11 @@ def aggregate_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         lookback_days = int(os.environ.get("LOOKBACK_DAYS", "90"))
         daily_trend_days = int(os.environ.get("DAILY_TREND_DAYS", str(lookback_days)))
 
+        cold_store = get_s3_client()
         dashboard_data = build_dashboard_data(
             dynamo_client=get_dynamo_client(),
             dashboard_store=get_s3_dashboard_client(),
-            cold_store=get_s3_client(),
+            cold_store=cold_store,
             hot_table_name=hot_table_name,
             tracks_table_name=tracks_table_name,
             artists_table_name=artists_table_name,
@@ -307,6 +326,8 @@ def aggregate_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             lookback_days=lookback_days,
             daily_trend_days=daily_trend_days,
             spotify_client=get_spotify_client(),  # Enable auto-enrichment
+            history_store=HistoryStore(cold_store.s3, raw_bucket_name),
+            deadline=_enrichment_deadline(context),
         )
 
         # Convert Pydantic model to dict for summary

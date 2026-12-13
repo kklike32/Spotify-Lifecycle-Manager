@@ -26,6 +26,23 @@ def stub_cold_store(summaries: list[dict]) -> MagicMock:
     return cold_store
 
 
+def batch_backed_mock() -> MagicMock:
+    """A DynamoDB client mock whose batch_get_items answers from the per-item mocks."""
+    client = MagicMock()
+
+    def batch_get_items(table, key_name, keys):
+        getter = client.get_track_metadata if key_name == "track_id" else client.get_artist_metadata
+        found = {}
+        for key in keys:
+            item = getter(table, key)
+            if item:
+                found[key] = {key_name: key, **item}
+        return found
+
+    client.batch_get_items.side_effect = batch_get_items
+    return client
+
+
 def stub_dashboard_store() -> MagicMock:
     store = MagicMock()
     store.write_dashboard_data = MagicMock()
@@ -48,7 +65,7 @@ class TestAggregationLogic:
             )
         ]
 
-        dynamo_client = MagicMock()
+        dynamo_client = batch_backed_mock()
         dynamo_client.query_plays_by_date_range.return_value = []
         dynamo_client.get_track_metadata.side_effect = lambda table, tid: {
             "name": f"Track {tid[-1]}",
@@ -81,7 +98,7 @@ class TestAggregationLogic:
             make_summary(base_time - timedelta(days=2), {"spotify:track:track1": 1}),
         ]
 
-        dynamo_client = MagicMock()
+        dynamo_client = batch_backed_mock()
         dynamo_client.query_plays_by_date_range.return_value = []
         dynamo_client.get_track_metadata.return_value = {
             "name": "Test Track",
@@ -114,7 +131,7 @@ class TestAggregationLogic:
             make_summary(datetime.combine(base_date, datetime.min.time(), tzinfo=timezone.utc), {})
         ]
 
-        dynamo_client = MagicMock()
+        dynamo_client = batch_backed_mock()
         dynamo_client.query_plays_by_date_range.return_value = [
             {
                 "played_at": datetime.combine(base_date, datetime.min.time(), tzinfo=pacific)
@@ -161,7 +178,7 @@ class TestAggregationLogic:
             )
         ]
 
-        dynamo_client = MagicMock()
+        dynamo_client = batch_backed_mock()
         dynamo_client.query_plays_by_date_range.return_value = []
 
         def mock_get_track(table, track_id):
@@ -209,7 +226,7 @@ class TestAggregationLogic:
         track_counts = {f"spotify:track:track{i:03d}": 1 for i in range(100)}
         summaries = [make_summary(base_time, track_counts)]
 
-        dynamo_client = MagicMock()
+        dynamo_client = batch_backed_mock()
         dynamo_client.query_plays_by_date_range.return_value = []
         dynamo_client.get_track_metadata.side_effect = lambda table, track_id: {
             "name": f"Track {track_id.split('track')[-1]}",
@@ -241,7 +258,7 @@ class TestAggregationLogic:
         base_time = datetime.now(timezone.utc)
         summaries = [make_summary(base_time, {"spotify:track:track1": 1})]
 
-        dynamo_client = MagicMock()
+        dynamo_client = batch_backed_mock()
         dynamo_client.query_plays_by_date_range.return_value = []
         dynamo_client.get_track_metadata.return_value = {
             "name": "Test Track",
@@ -269,7 +286,7 @@ class TestAggregationLogic:
         assert "windows" in result.model_dump()
 
     def test_empty_summaries_produces_valid_output(self):
-        dynamo_client = MagicMock()
+        dynamo_client = batch_backed_mock()
         dynamo_client.query_plays_by_date_range.return_value = []
         dynamo_client.get_track_metadata.return_value = None
         dynamo_client.get_artist_metadata.return_value = None
@@ -297,7 +314,7 @@ class TestAggregationLogic:
         base_time = datetime.now(ZoneInfo("America/Los_Angeles"))
         summaries = [make_summary(base_time, {"spotify:track:track1": 1})]
 
-        dynamo_client = MagicMock()
+        dynamo_client = batch_backed_mock()
         dynamo_client.query_plays_by_date_range.return_value = []
         dynamo_client.get_track_metadata.return_value = None
         dynamo_client.get_artist_metadata.return_value = None
@@ -323,7 +340,7 @@ class TestAggregationLogic:
         fixed_time = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
         summaries = [make_summary(fixed_time, {"spotify:track:track1": 2})]
 
-        dynamo_client = MagicMock()
+        dynamo_client = batch_backed_mock()
         dynamo_client.query_plays_by_date_range.return_value = []
         dynamo_client.get_track_metadata.return_value = {
             "name": "Test Track",

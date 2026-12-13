@@ -14,19 +14,28 @@ resource "aws_s3_bucket" "raw_events" {
 resource "aws_s3_bucket_versioning" "raw_events" {
   bucket = aws_s3_bucket.raw_events.id
 
+  # Enabled because history/ files are rewritten in place: an overwrite or delete keeps the old
+  # version for 90 days. Raw dt= files are append-only, so they add no versions. To roll back,
+  # set "Suspended"; S3 cannot return a bucket to "Disabled".
   versioning_configuration {
-    status = "Disabled" # Cost optimization: no versioning for append-only data
+    status = "Enabled"
   }
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "raw_events" {
   bucket = aws_s3_bucket.raw_events.id
 
+  # Lifecycle rules on a versioned bucket must be applied after versioning.
+  depends_on = [aws_s3_bucket_versioning.raw_events]
+
   rule {
     id     = "transition-old-events" # no expiration: listening history is kept forever
     status = "Enabled"
 
-    filter {}
+    # Only raw events. history/ is read every day and rewritten, so it stays in Standard.
+    filter {
+      prefix = "dt="
+    }
 
     transition {
       days          = 90
@@ -36,6 +45,17 @@ resource "aws_s3_bucket_lifecycle_configuration" "raw_events" {
     transition {
       days          = 365
       storage_class = "GLACIER_IR"
+    }
+  }
+
+  rule {
+    id     = "expire-old-versions" # previous versions only; current objects are never expired
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = 90
     }
   }
 

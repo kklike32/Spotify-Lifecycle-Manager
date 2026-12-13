@@ -20,10 +20,14 @@ import json
 import logging
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from spotify_lifecycle.history.merge import merge_new_plays
+from spotify_lifecycle.history.rows import is_counted, pacific_date
+from spotify_lifecycle.history.store import HistoryStore
 from spotify_lifecycle.models import DashboardData
-from spotify_lifecycle.pipeline.enrich import enrich_artist, enrich_track
+from spotify_lifecycle.pipeline.enrich import enrich_artists_batch, enrich_tracks_batch
 from spotify_lifecycle.spotify.client import SpotifyClient
 from spotify_lifecycle.storage.dynamo import DynamoDBClient
 from spotify_lifecycle.storage.s3 import S3ColdStore, S3DashboardStore
@@ -45,8 +49,15 @@ def build_dashboard_data(
     daily_trend_days: int | None = None,
     hourly_lookback_days: int = 7,
     spotify_client: SpotifyClient | None = None,
+    history_store: HistoryStore | None = None,
+    deadline: float | None = None,
 ) -> DashboardData:
-    """Build precomputed dashboard data with multi-window top lists (cost-optimized)."""
+    """Build precomputed dashboard data with multi-window top lists (cost-optimized).
+
+    With `history_store`, plays come from the canonical history (after merging new pipeline
+    plays); without it, or before the first import, from the legacy daily summaries.
+    `deadline` is a `time.monotonic()` value after which no Spotify enrichment starts.
+    """
     now = datetime.now(PACIFIC_TZ)
     if daily_trend_days is None:
         daily_trend_days = lookback_days
@@ -115,16 +126,23 @@ def build_dashboard_data(
 
         return True
 
-    summary_dates = sorted(cold_store.list_daily_summary_dates(raw_bucket_name))
-    summary_start_date = summary_dates[0].date() if summary_dates else now.date()
+    history = merge_new_plays(history_store) if history_store else None
+    if history is not None:
+        all_summaries = summaries_from_rows(history.rows)
+        summary_start_date = (
+            datetime.fromisoformat(all_summaries[0]["date"]).date() if all_summaries else now.date()
+        )
+    else:
+        summary_dates = sorted(cold_store.list_daily_summary_dates(raw_bucket_name))
+        summary_start_date = summary_dates[0].date() if summary_dates else now.date()
+        # Read all available summaries once (legacy path: one GET per calendar day)
+        all_summaries = cold_store.read_daily_summaries(
+            raw_bucket_name,
+            datetime.combine(summary_start_date, datetime.min.time()).astimezone(timezone.utc),
+            datetime.combine(now.date(), datetime.min.time()).astimezone(timezone.utc),
+        )
     summary_end_date = now.date()
 
-    # Read all available summaries once; cheap (one GET per day with data)
-    all_summaries = cold_store.read_daily_summaries(
-        raw_bucket_name,
-        datetime.combine(summary_start_date, datetime.min.time()).astimezone(timezone.utc),
-        datetime.combine(summary_end_date, datetime.min.time()).astimezone(timezone.utc),
-    )
     validated_summaries: list[dict] = []
     for summary in all_summaries:
         summary_date = summary.get("date")
@@ -180,73 +198,17 @@ def build_dashboard_data(
             "total_plays": total_plays,
         }
 
-    track_metadata_cache: dict[str, dict] = {}
-    artist_metadata_cache: dict[str, dict] = {}
-    artist_ids: set[str] = set()
-    enriched_count = 0
-
-    for track_id in all_track_ids:
-        metadata = dynamo_client.get_track_metadata(tracks_table_name, track_id) or {}
-
-        # If metadata is missing and we have a Spotify client, enrich it on-the-fly
-        if (not metadata or not metadata.get("name")) and spotify_client:
-            logger.info(
-                f"Track metadata missing for {track_id}, enriching on-the-fly",
-                extra={"track_id": track_id},
-            )
-            enriched_metadata = enrich_track(
-                track_id=track_id,
-                spotify_client=spotify_client,
-                dynamo_client=dynamo_client,
-                tracks_table=tracks_table_name,
-            )
-            if enriched_metadata:
-                # Convert Pydantic model to dict for cache
-                metadata = enriched_metadata.model_dump()
-                enriched_count += 1
-                logger.info(
-                    f"Successfully enriched track: {metadata.get('name')}",
-                    extra={"track_id": track_id, "track_name": metadata.get("name")},
-                )
-            else:
-                logger.error(f"Failed to enrich track {track_id}", extra={"track_id": track_id})
-
-        track_metadata_cache[track_id] = metadata
-        for artist_id in metadata.get("artist_ids", []):
-            artist_ids.add(artist_id)
-
-    for artist_id in artist_ids:
-        artist_meta = dynamo_client.get_artist_metadata(artists_table_name, artist_id) or {}
-
-        # If artist metadata is missing and we have a Spotify client, enrich it
-        if (not artist_meta or not artist_meta.get("name")) and spotify_client:
-            logger.info(
-                f"Artist metadata missing for {artist_id}, enriching on-the-fly",
-                extra={"artist_id": artist_id},
-            )
-            enriched_artist = enrich_artist(
-                artist_id=artist_id,
-                spotify_client=spotify_client,
-                dynamo_client=dynamo_client,
-                artists_table=artists_table_name,
-            )
-            if enriched_artist:
-                artist_meta = enriched_artist.model_dump()
-                enriched_count += 1
-                logger.info(
-                    f"Successfully enriched artist: {artist_meta.get('name')}",
-                    extra={"artist_id": artist_id, "artist_name": artist_meta.get("name")},
-                )
-            else:
-                logger.error(f"Failed to enrich artist {artist_id}", extra={"artist_id": artist_id})
-
-        artist_metadata_cache[artist_id] = artist_meta
-
-    if enriched_count > 0:
-        logger.info(
-            f"Auto-enriched {enriched_count} missing metadata entries",
-            extra={"enriched_count": enriched_count},
-        )
+    track_metadata_cache, artist_metadata_cache = load_metadata(
+        sorted(all_track_ids),
+        dynamo_client,
+        tracks_table_name,
+        artists_table_name,
+        spotify_client=spotify_client,
+        fallback_names=history_store.read_import_names() if history is not None else None,
+        deadline=deadline,
+    )
+    if history is not None:
+        write_catalog_snapshot(history_store, track_metadata_cache, artist_metadata_cache)
 
     def build_window_payload(window_key: str) -> dict:
         data = window_counts[window_key]
@@ -268,7 +230,9 @@ def build_dashboard_data(
                 )
                 continue
 
-            artist_ids_for_track = metadata.get("artist_ids", [])
+            artist_ids_for_track = metadata.get("artist_ids") or [
+                fallback_artist_key(name) for name in metadata.get("artist_names", [])
+            ]
             artist_names = []
             for artist_id in artist_ids_for_track:
                 artist_meta = artist_metadata_cache.get(artist_id) or {}
@@ -455,3 +419,163 @@ def build_dashboard_data(
     )
 
     return dashboard_data
+
+
+# -----------------------------------------------------------------------------
+# History-mode helpers
+# -----------------------------------------------------------------------------
+
+FALLBACK_ARTIST_PREFIX = "export-artist:"
+# Spotify lookups per run and kind (50 per request). The rest wait for the next run or for
+# scripts/preload_metadata.py; this keeps a rate-limited run well inside the Lambda timeout.
+MAX_ENRICH_PER_RUN = 500
+
+
+def fallback_artist_key(name: str) -> str:
+    """Key for an artist known only by name (from export fallback names)."""
+    return f"{FALLBACK_ARTIST_PREFIX}{name}"
+
+
+def summaries_from_rows(rows: list[dict]) -> list[dict]:
+    """Daily summaries (Pacific days) of counted plays, in the legacy summary shape."""
+    per_day: dict = defaultdict(lambda: defaultdict(int))
+    for row in rows:
+        if is_counted(row):
+            per_day[pacific_date(row["ts"])][row["track"]] += 1
+    return [
+        {
+            "date": day.isoformat(),
+            "total_plays": sum(counts.values()),
+            "track_counts": dict(counts),
+        }
+        for day, counts in sorted(per_day.items())
+    ]
+
+
+def _plain(value):
+    """DynamoDB items carry Decimal; make them JSON-friendly."""
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_plain(v) for v in value]
+    return value
+
+
+def load_metadata(
+    track_ids: list[str],
+    dynamo_client: DynamoDBClient,
+    tracks_table: str,
+    artists_table: str,
+    spotify_client: SpotifyClient | None = None,
+    fallback_names: dict[str, dict] | None = None,
+    deadline: float | None = None,
+) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Track and artist metadata: cache first (batched), then Spotify for what is missing,
+    then export names for tracks Spotify cannot return. Cached artists are never overwritten,
+    so genres stored before the Personal tier stay intact."""
+    tracks = {
+        k: _plain(v)
+        for k, v in dynamo_client.batch_get_items(tracks_table, "track_id", track_ids).items()
+    }
+    missing = [t for t in track_ids if not tracks.get(t, {}).get("name")]
+    if missing and spotify_client:
+        tracks.update(
+            enrich_tracks_batch(
+                missing[:MAX_ENRICH_PER_RUN], spotify_client, dynamo_client, tracks_table, deadline
+            )
+        )
+
+    artist_ids = sorted(
+        {
+            a
+            for meta in tracks.values()
+            for a in meta.get("artist_ids") or []
+            if a.startswith("spotify:artist:") and not a.endswith(":unknown")
+        }
+    )
+    artists = {
+        k: _plain(v)
+        for k, v in dynamo_client.batch_get_items(artists_table, "artist_id", artist_ids).items()
+    }
+    missing_artists = [a for a in artist_ids if not artists.get(a, {}).get("name")]
+    if missing_artists and spotify_client:
+        artists.update(
+            enrich_artists_batch(
+                missing_artists[:MAX_ENRICH_PER_RUN],
+                spotify_client,
+                dynamo_client,
+                artists_table,
+                deadline,
+            )
+        )
+
+    # An export-only track by an artist we already know joins that artist, not a duplicate.
+    artist_by_name = {
+        meta["name"].casefold(): artist_id
+        for artist_id, meta in sorted(artists.items(), reverse=True)
+        if meta.get("name") and artist_id.startswith("spotify:artist:")
+    }
+    fallback_used = 0
+    for track_id in track_ids:
+        if tracks.get(track_id, {}).get("name") or not fallback_names:
+            continue
+        names = fallback_names.get(track_id)
+        if not names or not names.get("name"):
+            continue
+        artist = names.get("artist") or ""
+        known_id = artist_by_name.get(artist.casefold()) if artist else None
+        tracks[track_id] = {
+            "name": names["name"],
+            "artist_ids": [known_id] if known_id else [],
+            "artist_names": [artist] if artist else [],
+            "album_name": names.get("album") or "",
+            "fallback": True,
+        }
+        if artist and not known_id:
+            artists.setdefault(fallback_artist_key(artist), {"name": artist, "genres": []})
+        fallback_used += 1
+
+    logger.info(
+        "metadata_loaded",
+        extra={
+            "tracks": len(track_ids),
+            "tracks_missing": sum(1 for t in track_ids if not tracks.get(t, {}).get("name")),
+            "artists": len(artist_ids),
+            "fallback_names_used": fallback_used,
+        },
+    )
+    return tracks, artists
+
+
+def write_catalog_snapshot(
+    store: HistoryStore, tracks: dict[str, dict], artists: dict[str, dict]
+) -> None:
+    """Write the metadata used for this run next to the history, for later queries.
+
+    The snapshot is never read back by the pipeline; a failure is logged, not raised."""
+    track_rows = [
+        {
+            "track": track_id,
+            "name": meta.get("name"),
+            "artist_ids": meta.get("artist_ids") or [],
+            "artist_names": meta.get("artist_names") or [],
+            "album_id": meta.get("album_id"),
+            "album_name": meta.get("album_name"),
+            "duration_ms": meta.get("duration_ms"),
+            "release_date": meta.get("release_date"),
+        }
+        for track_id, meta in sorted(tracks.items())
+        if meta.get("name") and not meta.get("fallback")
+    ]
+    artist_rows = [
+        {"artist": artist_id, "name": meta.get("name"), "genres": meta.get("genres") or []}
+        for artist_id, meta in sorted(artists.items())
+        if meta.get("name") and artist_id.startswith("spotify:artist:")
+    ]
+    try:
+        store.write_catalog("tracks", track_rows)
+        store.write_catalog("artists", artist_rows)
+    except Exception as e:  # noqa: BLE001 - snapshot is optional
+        logger.warning("catalog snapshot not written", extra={"error": type(e).__name__})

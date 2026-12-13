@@ -63,6 +63,15 @@ terraform apply tfplan
 `./deploy.sh` in this folder builds, plans and asks before applying. `../../scripts/deploy.sh`
 applies without asking.
 
+## Raw bucket
+
+The raw bucket holds raw events (`dt=` prefixes, append-only), daily summaries and the play
+history (`history/`, rewritten by the aggregate). Versioning is on so a bad history write can be
+undone; previous versions expire after 90 days. Only `dt=` objects move to Standard-IA (90 days)
+and Glacier Instant Retrieval (365 days); the history is read daily and stays in Standard.
+Current objects never expire. To turn versioning off, set it to `Suspended`: S3 cannot return a
+bucket to `Disabled`.
+
 ## Alarms
 
 | Alarm (`spotify-lifecycle-` prefix) | Means | Look for |
