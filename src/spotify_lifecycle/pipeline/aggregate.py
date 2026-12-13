@@ -31,6 +31,7 @@ from spotify_lifecycle.pipeline.enrich import enrich_artists_batch, enrich_track
 from spotify_lifecycle.spotify.client import SpotifyClient
 from spotify_lifecycle.storage.dynamo import DynamoDBClient
 from spotify_lifecycle.storage.s3 import S3ColdStore, S3DashboardStore
+from spotify_lifecycle.utils.logfmt import with_fields
 
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
 logger = logging.getLogger(__name__)
@@ -480,12 +481,12 @@ def load_metadata(
         for k, v in dynamo_client.batch_get_items(tracks_table, "track_id", track_ids).items()
     }
     missing = [t for t in track_ids if not tracks.get(t, {}).get("name")]
+    fetched_tracks: dict[str, dict] = {}
     if missing and spotify_client:
-        tracks.update(
-            enrich_tracks_batch(
-                missing[:MAX_ENRICH_PER_RUN], spotify_client, dynamo_client, tracks_table, deadline
-            )
+        fetched_tracks = enrich_tracks_batch(
+            missing[:MAX_ENRICH_PER_RUN], spotify_client, dynamo_client, tracks_table, deadline
         )
+        tracks.update(fetched_tracks)
 
     artist_ids = sorted(
         {
@@ -500,16 +501,16 @@ def load_metadata(
         for k, v in dynamo_client.batch_get_items(artists_table, "artist_id", artist_ids).items()
     }
     missing_artists = [a for a in artist_ids if not artists.get(a, {}).get("name")]
+    fetched_artists: dict[str, dict] = {}
     if missing_artists and spotify_client:
-        artists.update(
-            enrich_artists_batch(
-                missing_artists[:MAX_ENRICH_PER_RUN],
-                spotify_client,
-                dynamo_client,
-                artists_table,
-                deadline,
-            )
+        fetched_artists = enrich_artists_batch(
+            missing_artists[:MAX_ENRICH_PER_RUN],
+            spotify_client,
+            dynamo_client,
+            artists_table,
+            deadline,
         )
+        artists.update(fetched_artists)
 
     # An export-only track by an artist we already know joins that artist, not a duplicate.
     artist_by_name = {
@@ -537,15 +538,18 @@ def load_metadata(
             artists.setdefault(fallback_artist_key(artist), {"name": artist, "genres": []})
         fallback_used += 1
 
-    logger.info(
-        "metadata_loaded",
-        extra={
-            "tracks": len(track_ids),
-            "tracks_missing": sum(1 for t in track_ids if not tracks.get(t, {}).get("name")),
-            "artists": len(artist_ids),
-            "fallback_names_used": fallback_used,
-        },
-    )
+    fields = {
+        "tracks": len(track_ids),
+        "tracks_cached": len(track_ids) - len(missing),
+        "tracks_fetched": len(fetched_tracks),
+        "tracks_export_names": fallback_used,
+        "tracks_unnamed": sum(1 for t in track_ids if not tracks.get(t, {}).get("name")),
+        "artists": len(artist_ids),
+        "artists_cached": len(artist_ids) - len(missing_artists),
+        "artists_fetched": len(fetched_artists),
+        "artists_missing": sum(1 for a in artist_ids if not artists.get(a, {}).get("name")),
+    }
+    logger.info(with_fields("metadata_loaded", fields), extra=fields)
     return tracks, artists
 
 

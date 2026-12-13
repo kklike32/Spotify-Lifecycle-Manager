@@ -130,6 +130,9 @@ alone cannot hold a lifetime of listening. The play history fills that in from y
 - **Daily merge:** the aggregate adds raw events written since the last run, checks that no play
   was lost, and rewrites only the years that changed. Before the first import it reads the daily
   summaries instead.
+- **Logs:** each aggregate run logs `history_merge_complete` (plays added, years rewritten) and
+  `metadata_loaded` (tracks and artists cached, fetched from Spotify, named from the export, or
+  still unnamed) with the counts in the message.
 - **Import:** `scripts/import_spotify_export.py` (dry run by default), then
   `scripts/preload_metadata.py`. See [scripts/README.md](scripts/README.md).
 
