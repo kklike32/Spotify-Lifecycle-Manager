@@ -156,7 +156,7 @@ def test_write_events_to_storage_success(mock_dynamo_client, mock_s3_client, moc
     """Test successful write to both hot and cold storage."""
     from spotify_lifecycle.utils.hashing import make_play_id
 
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 1, 15, 20, tzinfo=timezone.utc)  # Noon Pacific
     events = [
         PlayEvent(
             play_id=make_play_id(now, "spotify:track:1"),
@@ -193,7 +193,7 @@ def test_write_events_to_storage_dedupe(mock_dynamo_client, mock_s3_client):
     """Test deduplication (conditional write failure)."""
     from spotify_lifecycle.utils.hashing import make_play_id
 
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 1, 15, 20, tzinfo=timezone.utc)  # Noon Pacific
     events = [
         PlayEvent(
             play_id=make_play_id(now, "spotify:track:1"),
@@ -224,7 +224,7 @@ def test_write_events_to_storage_multiple_dates(mock_dynamo_client, mock_s3_clie
     """Test events spanning multiple dates are batched correctly."""
     from spotify_lifecycle.utils.hashing import make_play_id
 
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 1, 15, 20, tzinfo=timezone.utc)  # Noon Pacific
     yesterday = now - timedelta(days=1)
 
     events = [
